@@ -1,0 +1,63 @@
+package api
+
+import (
+	"encoding/json"
+	"example/forelisa/internal/helpers"
+	"example/forelisa/internal/ingestion"
+	"log"
+	"net/http"
+)
+
+func (a *API) startHandler(w http.ResponseWriter, r *http.Request) {
+	if err := a.manager.Start(); err != nil {
+		if err.Error() == "ingestion already running" {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.WriteHeader(http.StatusAccepted)
+	_, _ = w.Write([]byte("Ingestion started"))
+}
+
+func (a *API) statusHandler(w http.ResponseWriter, r *http.Request) {
+	status := a.manager.Status()
+	metrics := a.manager.GetMetrics()
+
+	response := struct {
+		Status            ingestion.IngestionState `json:"status"`
+		ProcessedMessages int64                    `json:"processed_messages"`
+		Error             string                   `json:"error,omitempty"`
+	}{
+		Status:            status.Status,
+		ProcessedMessages: metrics.ProcessedMessages,
+		Error:             status.Error,
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+
+	if err := json.NewEncoder(w).Encode(response); err != nil {
+		log.Printf("failed to encode status: %v", err)
+	}
+}
+
+func (a *API) topSendersHandler(w http.ResponseWriter, r *http.Request) {
+	metrics := a.manager.GetMetrics()
+	sortedSenders := helpers.SortMap(metrics.SenderCounts)
+
+	limit := 10
+	if len(sortedSenders) < limit {
+		limit = len(sortedSenders)
+	}
+
+	response := sortedSenders[:limit]
+
+	w.Header().Set("Content-Type", "application/json")
+
+	if err := json.NewEncoder(w).Encode(response); err != nil {
+		log.Printf("failed to encode top senders: %v", err)
+	}
+}
