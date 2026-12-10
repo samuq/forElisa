@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"example/forelisa/internal/config"
+	"example/forelisa/internal/consumer"
 	"example/forelisa/internal/metrics"
 	"log"
 	"sync"
+
+	"github.com/segmentio/kafka-go"
 )
 
 type IngestionState string
@@ -28,16 +31,23 @@ type Manager struct {
 	mu        sync.RWMutex
 	collector *metrics.Collector
 	status    Status
+	writer    *kafka.Writer
+	consumer  *consumer.Consumer
 }
 
-func NewManager() *Manager {
+func NewManager(
+	writer *kafka.Writer,
+	consumer *consumer.Consumer,
+) *Manager {
 	return &Manager{
 		status: Status{
 			Status:            StateIdle,
 			ProcessedMessages: 0,
 			Error:             "",
 		},
-		collector: metrics.NewCollector(),
+		collector: consumer.GetCollector(),
+		writer:    writer,
+		consumer:  consumer,
 	}
 }
 
@@ -83,6 +93,8 @@ func (m *Manager) Start() error {
 			cfg.DatasetURL,
 			cfg.WorkerCount,
 			m.collector,
+			cfg.UseKafka,
+			m.writer,
 		)
 
 		m.mu.Lock()
@@ -96,4 +108,11 @@ func (m *Manager) Start() error {
 	}()
 
 	return nil
+}
+func (m *Manager) StartConsumer(ctx context.Context) {
+	go func() {
+		if err := m.consumer.Start(ctx); err != nil {
+			log.Printf("Kafka consumer stopped: %v", err)
+		}
+	}()
 }

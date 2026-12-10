@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 
+	"github.com/segmentio/kafka-go"
 	"golang.org/x/sync/errgroup"
 
 	"example/forelisa/internal/email"
@@ -24,6 +25,17 @@ type emailJob struct {
 	content []byte
 }
 
+func publishEmail(
+	ctx context.Context,
+	writer *kafka.Writer,
+	filename string,
+	content []byte,
+) error {
+	return writer.WriteMessages(ctx, kafka.Message{
+		Key:   []byte(filename),
+		Value: content,
+	})
+}
 func (c *archiveCloser) Close() error {
 	gzErr := c.gz.Close()
 	bodyErr := c.body.Close()
@@ -35,6 +47,8 @@ func ingestArchive(
 	url string,
 	workerCount int,
 	collector *metrics.Collector,
+	useKafka bool,
+	writer *kafka.Writer,
 ) error {
 	tr, closer, err := openArchive(ctx, url)
 	if err != nil {
@@ -57,33 +71,34 @@ func ingestArchive(
 	g, ctx := errgroup.WithContext(ctx)
 
 	jobs := make(chan emailJob, workerCount*2)
+	if !useKafka {
+		// Start workers.
+		for i := 0; i < workerCount; i++ {
+			g.Go(func() error {
+				log.Printf("Worker %d started", i)
+				for {
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
 
-	// Start workers.
-	for i := 0; i < workerCount; i++ {
-		g.Go(func() error {
-			log.Printf("Worker %d started", i)
-			for {
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
+					case job, ok := <-jobs:
+						if !ok {
+							return nil
+						}
+						emailParser := email.NewParser()
+						sender, err := emailParser.ParseSender(
+							bytes.NewReader(job.content),
+						)
+						if err != nil {
+							log.Printf("Skipping malformed email: %v", err)
+							continue
+						}
 
-				case job, ok := <-jobs:
-					if !ok {
-						return nil
+						collector.RecordMessage(sender)
 					}
-					emailParser := email.NewParser()
-					sender, err := emailParser.ParseSender(
-						bytes.NewReader(job.content),
-					)
-					if err != nil {
-						log.Printf("Skipping malformed email: %v", err)
-						continue
-					}
-
-					collector.RecordMessage(sender)
 				}
-			}
-		})
+			})
+		}
 	}
 
 	// Read the TAR archive sequentially.
@@ -114,12 +129,22 @@ func ingestArchive(
 			if err != nil {
 				return fmt.Errorf("read email file: %w", err)
 			}
+			if useKafka {
+				if err := publishEmail(
+					ctx,
+					writer,
+					header.Name,
+					content,
+				); err != nil {
+					return err
+				}
+			} else {
+				select {
+				case jobs <- emailJob{content: content}:
 
-			select {
-			case jobs <- emailJob{content: content}:
-
-			case <-ctx.Done():
-				return ctx.Err()
+				case <-ctx.Done():
+					return ctx.Err()
+				}
 			}
 		}
 	})

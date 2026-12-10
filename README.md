@@ -1,6 +1,6 @@
 # Für Elisa – Enron Email Ingestion Service
 
-A lightweight, concurrent email ingestion service written in Go. The application downloads the Enron email dataset, extracts individual emails from a TAR.GZ archive, parses sender information and exposes HTTP endpoints for monitoring ingestion progress and retrieving sender statistics.
+A lightweight, concurrent email ingestion service written in Go. The application downloads the Enron email dataset, extracts individual emails from a TAR.GZ archive, parses sender information and exposes HTTP endpoints for starting and monitoring ingestion progress and retrieving sender statistics.
 
 ## Features
 
