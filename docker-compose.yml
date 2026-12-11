@@ -14,5 +14,8 @@ services:
       SERVER_ADDRESS: ":8080"
       DATASET_URL: "https://www.cs.cmu.edu/~enron/enron_mail_20150507.tar.gz"
       WORKER_COUNT: "4"
+      DATASET_PATH: ./data/enron_mail.tar.gz
 
     restart: unless-stopped
+    volumes:
+      - ./data:/app/data

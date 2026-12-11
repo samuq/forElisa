@@ -2,20 +2,33 @@ package ingestion
 
 import (
 	"archive/tar"
-	"compress/gzip"
 	"context"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+
+	"github.com/klauspost/pgzip"
 )
 
+func ingestReader(rc io.ReadCloser) (*tar.Reader, io.Closer, error) {
+	gz, err := pgzip.NewReaderN(rc, 1<<20, 4)
+	if err != nil {
+		rc.Close()
+		return nil, nil, fmt.Errorf("create pgzip reader: %w", err)
+	}
+
+	tr := tar.NewReader(gz)
+	closer := &archiveCloser{
+		gz:   gz,
+		body: rc,
+	}
+
+	return tr, closer, nil
+}
+
 func openArchive(ctx context.Context, url string) (*tar.Reader, io.Closer, error) {
-	req, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodGet,
-		url,
-		nil,
-	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -30,14 +43,14 @@ func openArchive(ctx context.Context, url string) (*tar.Reader, io.Closer, error
 		return nil, nil, fmt.Errorf("download failed: %s", resp.Status)
 	}
 
-	gz, err := gzip.NewReader(resp.Body)
+	return ingestReader(resp.Body)
+}
+
+func IngestLocal(path string) (*tar.Reader, io.Closer, error) {
+	file, err := os.Open(path)
 	if err != nil {
-		resp.Body.Close()
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("open archive: %w", err)
 	}
 
-	return tar.NewReader(gz), &archiveCloser{
-		gz:   gz,
-		body: resp.Body,
-	}, nil
+	return ingestReader(file)
 }

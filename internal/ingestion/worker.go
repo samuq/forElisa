@@ -1,13 +1,15 @@
 package ingestion
 
 import (
+	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+
+	"github.com/klauspost/pgzip"
 
 	"golang.org/x/sync/errgroup"
 
@@ -16,7 +18,7 @@ import (
 )
 
 type archiveCloser struct {
-	gz   *gzip.Reader
+	gz   *pgzip.Reader
 	body io.ReadCloser
 }
 
@@ -32,28 +34,24 @@ func (c *archiveCloser) Close() error {
 
 func ingestArchive(
 	ctx context.Context,
-	url string,
 	workerCount int,
+	urlOrPath string,
 	collector *metrics.Collector,
+	isLocal bool,
 ) error {
-	tr, closer, err := openArchive(ctx, url)
+	var tr *tar.Reader
+	var closer io.Closer
+	var err error
+	if isLocal {
+		tr, closer, err = IngestLocal(urlOrPath)
+	} else {
+		tr, closer, err = openArchive(ctx, urlOrPath)
+	}
+
 	if err != nil {
 		return err
 	}
-	header, err := tr.Next()
-
-	if err == io.EOF {
-		log.Println("TAR archive reached EOF")
-		return nil
-	}
-
-	if err != nil {
-		return fmt.Errorf("read tar entry: %w", err)
-	}
-
-	log.Printf("Reading archive entry: %s", header.Name)
 	defer closer.Close()
-
 	g, ctx := errgroup.WithContext(ctx)
 
 	jobs := make(chan emailJob, workerCount*2)
@@ -76,7 +74,7 @@ func ingestArchive(
 						bytes.NewReader(job.content),
 					)
 					if err != nil {
-						log.Printf("Skipping malformed email: %v", err)
+						//log.Printf("Skipping malformed email: %v", err)
 						continue
 					}
 
@@ -110,7 +108,7 @@ func ingestArchive(
 				continue
 			}
 
-			content, err := io.ReadAll(tr)
+			content, err := io.ReadAll(io.LimitReader(tr, 4096))
 			if err != nil {
 				return fmt.Errorf("read email file: %w", err)
 			}

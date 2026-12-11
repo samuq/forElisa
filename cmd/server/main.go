@@ -14,7 +14,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	manager := ingestion.NewManager()
+	manager := ingestion.NewManager(cfg)
 
 	api := api.NewAPI(manager)
 

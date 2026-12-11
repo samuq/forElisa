@@ -9,7 +9,22 @@ import (
 )
 
 func (a *API) startHandler(w http.ResponseWriter, r *http.Request) {
-	if err := a.manager.Start(); err != nil {
+	if err := a.manager.Start(false); err != nil {
+		if err.Error() == "ingestion already running" {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.WriteHeader(http.StatusAccepted)
+	_, _ = w.Write([]byte("Ingestion started"))
+}
+
+func (a *API) startHandlerLocalFile(w http.ResponseWriter, r *http.Request) {
+	if err := a.manager.Start(true); err != nil {
 		if err.Error() == "ingestion already running" {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
@@ -31,10 +46,12 @@ func (a *API) statusHandler(w http.ResponseWriter, r *http.Request) {
 		Status            ingestion.IngestionState `json:"status"`
 		ProcessedMessages int64                    `json:"processed_messages"`
 		Error             string                   `json:"error,omitempty"`
+		Finished          bool                     `json:"finished"`
 	}{
 		Status:            status.Status,
 		ProcessedMessages: metrics.ProcessedMessages,
 		Error:             status.Error,
+		Finished:          metrics.Finished,
 	}
 
 	w.Header().Set("Content-Type", "application/json")

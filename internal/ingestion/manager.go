@@ -7,6 +7,7 @@ import (
 	"example/forelisa/internal/metrics"
 	"log"
 	"sync"
+	"time"
 )
 
 type IngestionState string
@@ -28,9 +29,10 @@ type Manager struct {
 	mu        sync.RWMutex
 	collector *metrics.Collector
 	status    Status
+	cfg       *config.Config
 }
 
-func NewManager() *Manager {
+func NewManager(cfg *config.Config) *Manager {
 	return &Manager{
 		status: Status{
 			Status:            StateIdle,
@@ -38,6 +40,7 @@ func NewManager() *Manager {
 			Error:             "",
 		},
 		collector: metrics.NewCollector(),
+		cfg:       cfg,
 	}
 }
 
@@ -60,29 +63,35 @@ func (m *Manager) GetMetrics() metrics.Metrics {
 
 	return metrics
 }
-func (m *Manager) Start() error {
+func (m *Manager) Start(isLocal bool) error {
 	m.mu.Lock()
-	m.collector.Reset()
 	if m.status.Status == StateRunning {
 		m.mu.Unlock()
 		return errors.New("ingestion already running")
 	}
-
+	m.collector.Reset()
 	m.status.Status = StateRunning
 	m.status.ProcessedMessages = 0
 	m.status.Error = ""
 
 	m.mu.Unlock()
-	cfg, err := config.Load()
-	if err != nil {
-		log.Fatal(err)
-	}
+
 	go func() {
-		err := ingestArchive(
-			context.Background(),
-			cfg.DatasetURL,
-			cfg.WorkerCount,
-			m.collector,
+		start := time.Now()
+		urlOrPath := m.cfg.DatasetURL
+		if isLocal {
+			urlOrPath = m.cfg.DatasetPath
+		}
+
+		err := ingestArchive(context.Background(), m.cfg.WorkerCount, urlOrPath, m.collector, isLocal)
+
+		elapsed := time.Since(start)
+
+		log.Printf(
+			"Ingestion completed: %d messages in %s (%.0f messages/sec)",
+			m.collector.GetProcessed(),
+			elapsed,
+			float64(m.collector.GetProcessed())/elapsed.Seconds(),
 		)
 
 		m.mu.Lock()
