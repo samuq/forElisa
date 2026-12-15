@@ -133,18 +133,21 @@ func (m *Manager) Start(isLocal bool) error {
 
 		elapsed := time.Since(start)
 		processed := m.collector.GetProcessed()
-		if errors.Is(err, context.Canceled) {
+		switch {
+		case errors.Is(err, context.Canceled):
+			log.Printf("Ingestion cancelled after %d messages", processed)
+
+		case err != nil:
+			log.Printf("Ingestion failed after %d messages: %v", processed, err)
+
+		default:
 			log.Printf(
-				"Ingestion cancelled after processing %d messages",
+				"Ingestion completed: %d messages in %s (%.0f messages/sec)",
 				processed,
+				elapsed,
+				float64(processed)/elapsed.Seconds(),
 			)
 		}
-		log.Printf(
-			"Ingestion completed: %d messages in %s (%.0f messages/sec)",
-			processed,
-			elapsed,
-			float64(processed)/elapsed.Seconds(),
-		)
 
 		m.mu.Lock()
 		defer m.mu.Unlock()
