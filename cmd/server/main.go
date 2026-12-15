@@ -56,22 +56,26 @@ func main() {
 		log.Println("Shutdown signal received")
 	}
 
-	// Stop accepting HTTP requests and allow active handlers to finish.
-	shutdownCtx, cancel := context.WithTimeout(
+	// Cancel ingestion and wait for workers.
+	ingestionCtx, cancelIngestion := context.WithTimeout(
 		context.Background(),
 		10*time.Second,
 	)
-	defer cancel()
+	if err := manager.Shutdown(ingestionCtx); err != nil {
+		log.Printf("Ingestion shutdown error: %v", err)
+	}
+	cancelIngestion()
 
-	if err := server.Shutdown(shutdownCtx); err != nil {
+	// Stop accepting requests and finish active handlers.
+	serverCtx, cancelServer := context.WithTimeout(
+		context.Background(),
+		10*time.Second,
+	)
+	if err := server.Shutdown(serverCtx); err != nil {
 		log.Printf("HTTP server shutdown error: %v", err)
 		_ = server.Close()
 	}
-
-	// Cancel ingestion and wait for workers.
-	if err := manager.Shutdown(shutdownCtx); err != nil {
-		log.Printf("Ingestion shutdown error: %v", err)
-	}
+	cancelServer()
 
 	log.Println("Application stopped")
 }
