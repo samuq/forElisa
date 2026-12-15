@@ -10,7 +10,6 @@ import (
 	"log"
 
 	"github.com/klauspost/pgzip"
-
 	"golang.org/x/sync/errgroup"
 
 	"example/forelisa/internal/email"
@@ -48,10 +47,10 @@ func ingestArchive(
 	} else {
 		tr, closer, err = openArchive(ctx, urlOrPath)
 	}
-
 	if err != nil {
 		return err
 	}
+
 	defer func() {
 		if err := closer.Close(); err != nil {
 			returnErr = errors.Join(
@@ -60,14 +59,26 @@ func ingestArchive(
 			)
 		}
 	}()
-	g, ctx := errgroup.WithContext(ctx)
 
+	g, ctx := errgroup.WithContext(ctx)
 	jobs := make(chan emailJob, workerCount*2)
 
-	// Start workers.
+	// Each worker owns its accumulator.
+	accumulators := make([]*metrics.Accumulator, workerCount)
+
 	for i := 0; i < workerCount; i++ {
+		accumulator := metrics.NewAccumulator()
+		accumulators[i] = accumulator
+
+		workerID := i
 		g.Go(func() error {
-			log.Printf("Worker %d started", i)
+			log.Printf("Worker %d started", workerID)
+
+			// Reuse one parser for this worker.
+			parser := email.NewParser()
+			defer func() {
+				collector.Merge(accumulator)
+			}()
 			for {
 				select {
 				case <-ctx.Done():
@@ -77,22 +88,30 @@ func ingestArchive(
 					if !ok {
 						return nil
 					}
-					emailParser := email.NewParser()
-					sender, err := emailParser.ParseSender(
+
+					sender, err := parser.ParseSender(
 						bytes.NewReader(job.content),
 					)
 					if err != nil {
-						//log.Printf("Skipping malformed email: %v", err)
 						continue
 					}
 
-					collector.RecordMessage(sender)
+					const batchSize = 500
+
+					// After recording a message:
+					accumulator.RecordMessage(sender)
+
+					if accumulator.Processed >= batchSize {
+						collector.Merge(accumulator)
+						accumulator.Reset()
+					}
 				}
 			}
 		})
 	}
 
-	// Read the TAR archive sequentially.
+	// The TAR reader is sequential, so only this producer
+	// reads archive entries.
 	g.Go(func() error {
 		defer close(jobs)
 
@@ -102,16 +121,13 @@ func ingestArchive(
 			}
 
 			header, err := tr.Next()
-
 			if err == io.EOF {
 				return nil
 			}
-
 			if err != nil {
 				return fmt.Errorf("read tar entry: %w", err)
 			}
 
-			// Ignore directories and other non-regular files.
 			if !header.FileInfo().Mode().IsRegular() {
 				continue
 			}
@@ -123,12 +139,15 @@ func ingestArchive(
 
 			select {
 			case jobs <- emailJob{content: content}:
-
 			case <-ctx.Done():
 				return ctx.Err()
 			}
 		}
 	})
 
-	return g.Wait()
+	// Wait until all workers have stopped writing before merging.
+	// Merge partial results even if ingestion was cancelled.
+	waitErr := g.Wait()
+
+	return waitErr
 }
