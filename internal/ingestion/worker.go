@@ -42,6 +42,7 @@ func ingestArchive(
 	var tr *tar.Reader
 	var closer io.Closer
 	var err error
+
 	if isLocal {
 		tr, closer, err = IngestLocal(urlOrPath)
 	} else {

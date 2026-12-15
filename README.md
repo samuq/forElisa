@@ -108,7 +108,7 @@ You can also place a local copy at `./data/enron_mail.tar.gz` (or configure `DAT
 
 ### Prerequisites
 
-- Go 1.22 or newer
+- Go 1.27.4 or newer
 - Docker and Docker Compose (optional, for containerized execution)
 
 ### Running Locally with Go
@@ -152,7 +152,6 @@ Configure the service using environment variables:
 | `DATASET_URL` | Remote URL of the Enron `.tar.gz` dataset | `https://cmu.edu` |
 | `DATASET_PATH` | Local filesystem path for `/start-local` | `./data/enron_mail.tar.gz` |
 | `WORKER_COUNT` | Number of concurrent email-processing workers | `4` |
-| `HTTP_TIMEOUT` | HTTP client timeout configuration (seconds) | `60` |
 
 ## REST API
 

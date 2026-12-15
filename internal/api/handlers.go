@@ -9,11 +9,9 @@ import (
 	"net/http"
 )
 
-var ErrAlreadyRunning = errors.New("ingestion already running")
-
 func (a *API) startHandler(w http.ResponseWriter, r *http.Request) {
 	if err := a.manager.Start(false); err != nil {
-		if errors.Is(err, ErrAlreadyRunning) {
+		if errors.Is(err, ingestion.ErrAlreadyRunning) {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
@@ -28,7 +26,7 @@ func (a *API) startHandler(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) startHandlerLocalFile(w http.ResponseWriter, r *http.Request) {
 	if err := a.manager.Start(true); err != nil {
-		if errors.Is(err, ErrAlreadyRunning) {
+		if errors.Is(err, ingestion.ErrAlreadyRunning) {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
@@ -42,8 +40,7 @@ func (a *API) startHandlerLocalFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) statusHandler(w http.ResponseWriter, r *http.Request) {
-	status := a.manager.Status()
-	metrics := a.manager.GetMetrics()
+	status := a.manager.Snapshot()
 
 	response := struct {
 		Status            ingestion.IngestionState `json:"status"`
@@ -52,9 +49,9 @@ func (a *API) statusHandler(w http.ResponseWriter, r *http.Request) {
 		Finished          bool                     `json:"finished"`
 	}{
 		Status:            status.Status,
-		ProcessedMessages: metrics.ProcessedMessages,
+		ProcessedMessages: status.ProcessedMessages,
 		Error:             status.Error,
-		Finished:          metrics.Finished,
+		Finished:          status.Finished,
 	}
 
 	w.Header().Set("Content-Type", "application/json")

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"errors"
 	api "example/forelisa/internal/api"
 	config "example/forelisa/internal/config"
 	ingestion "example/forelisa/internal/ingestion"
 	"log"
 	"net/http"
+	"time"
 )
 
 func main() {
@@ -18,8 +20,18 @@ func main() {
 
 	api := api.NewAPI(manager)
 
-	log.Fatal(http.ListenAndServe(
-		cfg.Address,
-		api.Handler(),
-	))
+	server := &http.Server{
+		Addr:              cfg.Address,
+		Handler:           api.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	log.Printf("Server listening on %s", cfg.Address)
+
+	if err := server.ListenAndServe(); err != nil &&
+		!errors.Is(err, http.ErrServerClosed) {
+		log.Fatalf("HTTP server failed: %v", err)
+	}
 }

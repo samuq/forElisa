@@ -149,7 +149,7 @@ func TestManager_LifecycleAndConflict(t *testing.T) {
 		t.Fatalf("expected error when starting already running ingestion")
 	}
 
-	if st := mgr.Status(); st.Status != StateRunning {
+	if st := mgr.Snapshot(); st.Status != StateRunning {
 		t.Fatalf("expected state %q, got %q", StateRunning, st.Status)
 	}
 
@@ -158,16 +158,16 @@ func TestManager_LifecycleAndConflict(t *testing.T) {
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if mgr.Status().Status == StateCompleted {
+		if mgr.Snapshot().Status == StateCompleted {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	if st := mgr.Status(); st.Status != StateCompleted {
+	if st := mgr.Snapshot(); st.Status != StateCompleted {
 		t.Fatalf("expected state %q, got %q (err: %s)", StateCompleted, st.Status, st.Error)
 	}
-	if mgr.GetMetrics().ProcessedMessages != 4 {
-		t.Fatalf("expected 4 processed messages, got %d", mgr.GetMetrics().ProcessedMessages)
+	if mgr.Snapshot().ProcessedMessages != 4 {
+		t.Fatalf("expected 4 processed messages, got %d", mgr.Snapshot().ProcessedMessages)
 	}
 }

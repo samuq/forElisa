@@ -10,7 +10,6 @@ type Config struct {
 	Address     string
 	DatasetURL  string
 	WorkerCount int
-	HTTPTimeout int
 	DatasetPath string
 }
 
@@ -22,16 +21,11 @@ func Load() (*Config, error) {
 			"https://www.cs.cmu.edu/~enron/enron_mail_20150507.tar.gz",
 		),
 		WorkerCount: getEnvInt("WORKER_COUNT", 4),
-		HTTPTimeout: getEnvInt("HTTP_TIMEOUT", 60),
 		DatasetPath: getEnv("DATASET_PATH", "./data/enron_mail.tar.gz"),
 	}
 
 	if cfg.WorkerCount < 1 {
 		return nil, fmt.Errorf("WORKER_COUNT must be greater than 0")
-	}
-
-	if cfg.HTTPTimeout < 1 {
-		return nil, fmt.Errorf("HTTP_TIMEOUT must be greater than 0")
 	}
 
 	return cfg, nil

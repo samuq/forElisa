@@ -12,6 +12,8 @@ import (
 
 type IngestionState string
 
+var ErrAlreadyRunning = errors.New("ingestion already running")
+
 const (
 	StateIdle      IngestionState = "idle"
 	StateRunning   IngestionState = "running"
@@ -23,6 +25,13 @@ type Status struct {
 	Status            IngestionState `json:"status"`
 	ProcessedMessages int64          `json:"processed_messages"`
 	Error             string         `json:"error,omitempty"`
+}
+
+type Snapshot struct {
+	Status            IngestionState
+	ProcessedMessages int64
+	Error             string
+	Finished          bool
 }
 
 type Manager struct {
@@ -44,14 +53,19 @@ func NewManager(cfg *config.Config) *Manager {
 	}
 }
 
-func (m *Manager) Status() Status {
+func (m *Manager) Snapshot() Snapshot {
 	m.mu.RLock()
-	status := m.status
-	m.mu.RUnlock()
+	defer m.mu.RUnlock()
 
-	status.ProcessedMessages = m.collector.GetProcessed()
+	metrics := m.collector.GetMetrics()
 
-	return status
+	return Snapshot{
+		Status:            m.status.Status,
+		ProcessedMessages: metrics.ProcessedMessages,
+		Error:             m.status.Error,
+		Finished: m.status.Status == StateCompleted ||
+			m.status.Status == StateFailed,
+	}
 }
 
 func (m *Manager) GetMetrics() metrics.Metrics {
@@ -67,7 +81,7 @@ func (m *Manager) Start(isLocal bool) error {
 	m.mu.Lock()
 	if m.status.Status == StateRunning {
 		m.mu.Unlock()
-		return errors.New("ingestion already running")
+		return ErrAlreadyRunning
 	}
 	m.collector.Reset()
 	m.status.Status = StateRunning
