@@ -85,7 +85,7 @@ The application follows a bounded producer-consumer streaming architecture:
 5. A configurable pool of workers consumes jobs concurrently, extracts and normalizes the `From` address via `net/mail`, and records successful parses in worker-local accumulators.
 6. Each worker periodically merges its accumulated metrics into the shared collector. This reduces contention on the collector's mutex while keeping status updates reasonably fresh.
 7. When a worker exits, it flushes any remaining accumulated metrics, ensuring partial results are preserved even if ingestion is cancelled.
-8. Once all entries are processed and workers have finished, the manager transitions the ingestion state to `completed` (or `failed` if an unrecoverable stream/archive error occurs).
+8. Once all entries are processed and workers have finished, the manager transitions the ingestion state to `completed`. Unrecoverable stream/archive errors result in `failed`, while graceful shutdown or cancellation results in `cancelled`.
 
 ### Concurrency & Lifecycle States
 

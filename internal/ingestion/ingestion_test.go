@@ -129,6 +129,13 @@ func TestManager_LifecycleAndConflict(t *testing.T) {
 
 	// Slow server so we can assert StateRunning and 409 Conflict behavior
 	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-release
 		w.WriteHeader(http.StatusOK)
@@ -267,13 +274,12 @@ func TestManager_StartAfterShutdown(t *testing.T) {
 
 func TestManager_ReportsLiveProgressWhileRunning(t *testing.T) {
 	const messageCount = 3000
+	const entriesBeforePause = 1500
 	const batchSize = 500
-
-	archiveBytes := buildLargeTestArchive(t, messageCount)
-	splitAt := len(archiveBytes) / 2
 
 	prefixSent := make(chan struct{})
 	release := make(chan struct{})
+
 	defer func() {
 		select {
 		case <-release:
@@ -283,17 +289,42 @@ func TestManager_ReportsLiveProgressWhileRunning(t *testing.T) {
 	}()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, err := w.Write(archiveBytes[:splitAt]); err != nil {
+		gz := gzip.NewWriter(w)
+		tw := tar.NewWriter(gz)
+
+		rng := rand.New(rand.NewSource(1))
+
+		if err := writeTestArchiveEntries(tw, rng, 0, entriesBeforePause); err != nil {
+			t.Errorf("write initial archive entries: %v", err)
 			return
 		}
+
+		if err := gz.Flush(); err != nil {
+			t.Errorf("flush gzip stream: %v", err)
+			return
+		}
+
 		if flusher, ok := w.(http.Flusher); ok {
 			flusher.Flush()
 		}
-		close(prefixSent)
 
-		// Keep the response open until the test releases it.
+		close(prefixSent)
 		<-release
-		_, _ = w.Write(archiveBytes[splitAt:])
+
+		if err := writeTestArchiveEntries(
+			tw, rng, entriesBeforePause, messageCount,
+		); err != nil {
+			t.Errorf("write remaining archive entries: %v", err)
+			return
+		}
+
+		if err := tw.Close(); err != nil {
+			t.Errorf("close tar writer: %v", err)
+			return
+		}
+		if err := gz.Close(); err != nil {
+			t.Errorf("close gzip writer: %v", err)
+		}
 	}))
 	defer srv.Close()
 
@@ -312,8 +343,8 @@ func TestManager_ReportsLiveProgressWhileRunning(t *testing.T) {
 
 	select {
 	case <-prefixSent:
-	case <-time.After(3 * time.Second):
-		t.Fatal("server did not send the first archive chunk")
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not send initial archive entries")
 	}
 
 	deadline := time.Now().Add(15 * time.Second)
@@ -372,19 +403,16 @@ func TestManager_ReportsLiveProgressWhileRunning(t *testing.T) {
 	}
 }
 
-func buildLargeTestArchive(t *testing.T, messageCount int) []byte {
-	t.Helper()
-
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gz)
-
-	rng := rand.New(rand.NewSource(1))
+func writeTestArchiveEntries(
+	tw *tar.Writer,
+	rng *rand.Rand,
+	start, end int,
+) error {
 	body := make([]byte, 2048)
 
-	for i := 0; i < messageCount; i++ {
+	for i := start; i < end; i++ {
 		if _, err := rng.Read(body); err != nil {
-			t.Fatalf("generate email body: %v", err)
+			return err
 		}
 
 		content := fmt.Sprintf(
@@ -399,12 +427,30 @@ func buildLargeTestArchive(t *testing.T, messageCount int) []byte {
 			Size:     int64(len(content)),
 			Typeflag: tar.TypeReg,
 		}); err != nil {
-			t.Fatalf("write tar header: %v", err)
+			return err
 		}
 
 		if _, err := tw.Write([]byte(content)); err != nil {
-			t.Fatalf("write tar entry: %v", err)
+			return err
 		}
+	}
+
+	return nil
+}
+
+func TestIngestArchive_FlushesPartialAccumulator(t *testing.T) {
+	const messageCount = 499
+
+	archiveBytes := buildTestArchive(t)
+	_ = archiveBytes
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+
+	rng := rand.New(rand.NewSource(42))
+	if err := writeTestArchiveEntries(tw, rng, 0, messageCount); err != nil {
+		t.Fatalf("write archive entries: %v", err)
 	}
 
 	if err := tw.Close(); err != nil {
@@ -414,5 +460,33 @@ func buildLargeTestArchive(t *testing.T, messageCount int) []byte {
 		t.Fatalf("close gzip writer: %v", err)
 	}
 
-	return buf.Bytes()
+	path := filepath.Join(t.TempDir(), "partial.tar.gz")
+	if err := os.WriteFile(path, buf.Bytes(), 0644); err != nil {
+		t.Fatalf("write archive: %v", err)
+	}
+
+	collector := metrics.NewCollector()
+
+	err := ingestArchive(
+		context.Background(),
+		1,
+		path,
+		collector,
+		true,
+	)
+	if err != nil {
+		t.Fatalf("ingest archive: %v", err)
+	}
+
+	result := collector.GetMetrics()
+
+	if result.ProcessedMessages != messageCount {
+		t.Fatalf("expected %d messages, got %d",
+			messageCount, result.ProcessedMessages)
+	}
+
+	if result.SenderCounts["sender-0000@enron.com"] != 1 {
+		t.Fatalf("expected sender count to be flushed, got %d",
+			result.SenderCounts["sender-0000@enron.com"])
+	}
 }

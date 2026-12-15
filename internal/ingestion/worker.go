@@ -96,9 +96,6 @@ func ingestArchive(
 						continue
 					}
 
-					const batchSize = 500
-
-					// After recording a message:
 					accumulator.RecordMessage(sender)
 
 					if accumulator.Processed >= metricsBatchSize {

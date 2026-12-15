@@ -4,7 +4,10 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -93,6 +96,11 @@ func TestAPIEndpoints(t *testing.T) {
 			t.Fatalf("ingestion failed")
 		}
 
+		if statusBody.Status == "running" {
+			if statusBody.Finished {
+				t.Fatal("expected finished=false while running")
+			}
+		}
 		if statusBody.Status == "completed" {
 			if statusBody.ProcessedMessages != 3 {
 				t.Fatalf("expected 3 messages, got %d",
@@ -176,4 +184,201 @@ func TestStartReturnsConflictWhenAlreadyRunning(t *testing.T) {
 	if second.Code != http.StatusConflict {
 		t.Fatalf("expected 409, got %d", second.Code)
 	}
+}
+
+func TestStatusReportsLiveProgress(t *testing.T) {
+	const messageCount = 3000
+	const entriesBeforePause = 1500
+	const batchSize = 500
+
+	prefixSent := make(chan struct{})
+	release := make(chan struct{})
+
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+
+	datasetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gz := gzip.NewWriter(w)
+		tw := tar.NewWriter(gz)
+
+		rng := rand.New(rand.NewSource(1))
+
+		if err := writeAPIArchiveEntries(tw, rng, 0, entriesBeforePause); err != nil {
+			t.Errorf("write initial archive entries: %v", err)
+			return
+		}
+
+		if err := gz.Flush(); err != nil {
+			t.Errorf("flush gzip stream: %v", err)
+			return
+		}
+
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+
+		close(prefixSent)
+		<-release
+
+		if err := writeAPIArchiveEntries(
+			tw, rng, entriesBeforePause, messageCount,
+		); err != nil {
+			t.Errorf("write remaining archive entries: %v", err)
+			return
+		}
+
+		if err := tw.Close(); err != nil {
+			t.Errorf("close tar writer: %v", err)
+			return
+		}
+		if err := gz.Close(); err != nil {
+			t.Errorf("close gzip writer: %v", err)
+		}
+	}))
+	defer datasetSrv.Close()
+
+	t.Setenv("DATASET_URL", datasetSrv.URL)
+	t.Setenv("WORKER_COUNT", "1")
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	mgr := ingestion.NewManager(cfg)
+	handler := NewAPI(mgr).Handler()
+
+	startRec := httptest.NewRecorder()
+	handler.ServeHTTP(startRec, httptest.NewRequest(http.MethodPost, "/start", nil))
+
+	if startRec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d", startRec.Code)
+	}
+
+	select {
+	case <-prefixSent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not send initial archive entries")
+	}
+
+	deadline := time.Now().Add(15 * time.Second)
+	var statusBody struct {
+		Status            string `json:"status"`
+		ProcessedMessages int64  `json:"processed_messages"`
+		Finished          bool   `json:"finished"`
+	}
+
+	for time.Now().Before(deadline) {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(
+			rec,
+			httptest.NewRequest(http.MethodGet, "/status", nil),
+		)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /status expected 200, got %d", rec.Code)
+		}
+
+		if err := json.NewDecoder(rec.Body).Decode(&statusBody); err != nil {
+			t.Fatalf("decode status response: %v", err)
+		}
+
+		if statusBody.ProcessedMessages >= batchSize {
+			break
+		}
+
+		if statusBody.Status != string(ingestion.StateRunning) {
+			t.Fatalf("expected running, got %q", statusBody.Status)
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if statusBody.ProcessedMessages < batchSize {
+		t.Fatalf("expected at least %d processed messages, got %d",
+			batchSize, statusBody.ProcessedMessages)
+	}
+
+	if statusBody.Status != string(ingestion.StateRunning) {
+		t.Fatalf("expected running, got %q", statusBody.Status)
+	}
+	if statusBody.Finished {
+		t.Fatal("expected finished=false while ingestion is running")
+	}
+
+	close(release)
+
+	deadline = time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(
+			rec,
+			httptest.NewRequest(http.MethodGet, "/status", nil),
+		)
+
+		if err := json.NewDecoder(rec.Body).Decode(&statusBody); err != nil {
+			t.Fatalf("decode final status: %v", err)
+		}
+
+		if statusBody.Status == string(ingestion.StateCompleted) {
+			break
+		}
+
+		if statusBody.Status == string(ingestion.StateFailed) {
+			t.Fatal("ingestion failed")
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if statusBody.Status != string(ingestion.StateCompleted) {
+		t.Fatalf("expected completed, got %q", statusBody.Status)
+	}
+	if !statusBody.Finished {
+		t.Fatal("expected finished=true after completion")
+	}
+	if statusBody.ProcessedMessages != messageCount {
+		t.Fatalf("expected %d messages, got %d",
+			messageCount, statusBody.ProcessedMessages)
+	}
+}
+
+func writeAPIArchiveEntries(
+	tw *tar.Writer,
+	rng *rand.Rand,
+	start, end int,
+) error {
+	body := make([]byte, 2048)
+
+	for i := start; i < end; i++ {
+		if _, err := rng.Read(body); err != nil {
+			return err
+		}
+
+		content := fmt.Sprintf(
+			"From: sender-%04d@enron.com\r\nSubject: Test\r\n\r\n%s",
+			i,
+			hex.EncodeToString(body),
+		)
+
+		if err := tw.WriteHeader(&tar.Header{
+			Name:     fmt.Sprintf("maildir/sent/%d.", i),
+			Mode:     0644,
+			Size:     int64(len(content)),
+			Typeflag: tar.TypeReg,
+		}); err != nil {
+			return err
+		}
+
+		if _, err := tw.Write([]byte(content)); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
