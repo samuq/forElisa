@@ -5,7 +5,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -260,4 +263,156 @@ func TestManager_StartAfterShutdown(t *testing.T) {
 			err,
 		)
 	}
+}
+
+func TestManager_ReportsLiveProgressWhileRunning(t *testing.T) {
+	const messageCount = 3000
+	const batchSize = 500
+
+	archiveBytes := buildLargeTestArchive(t, messageCount)
+	splitAt := len(archiveBytes) / 2
+
+	prefixSent := make(chan struct{})
+	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := w.Write(archiveBytes[:splitAt]); err != nil {
+			return
+		}
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		close(prefixSent)
+
+		// Keep the response open until the test releases it.
+		<-release
+		_, _ = w.Write(archiveBytes[splitAt:])
+	}))
+	defer srv.Close()
+
+	t.Setenv("DATASET_URL", srv.URL)
+	t.Setenv("WORKER_COUNT", "1")
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	mgr := NewManager(cfg)
+	if err := mgr.Start(false); err != nil {
+		t.Fatalf("start ingestion: %v", err)
+	}
+
+	select {
+	case <-prefixSent:
+	case <-time.After(3 * time.Second):
+		t.Fatal("server did not send the first archive chunk")
+	}
+
+	deadline := time.Now().Add(15 * time.Second)
+	var snapshot Snapshot
+
+	for time.Now().Before(deadline) {
+		snapshot = mgr.Snapshot()
+
+		if snapshot.ProcessedMessages >= batchSize {
+			break
+		}
+
+		if snapshot.Status != StateRunning {
+			t.Fatalf("ingestion stopped unexpectedly: status=%q processed=%d error=%q",
+				snapshot.Status, snapshot.ProcessedMessages, snapshot.Error)
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if snapshot.ProcessedMessages < batchSize {
+		t.Fatalf("timed out waiting for live progress: got %d, want at least %d",
+			snapshot.ProcessedMessages, batchSize)
+	}
+
+	if snapshot.Status != StateRunning {
+		t.Fatalf("expected running, got %q", snapshot.Status)
+	}
+	if snapshot.Finished {
+		t.Fatal("expected finished=false while ingestion is running")
+	}
+
+	close(release)
+
+	deadline = time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		snapshot = mgr.Snapshot()
+
+		if snapshot.Status == StateCompleted {
+			break
+		}
+		if snapshot.Status == StateFailed || snapshot.Status == StateCancelled {
+			t.Fatalf("ingestion failed: status=%q error=%q",
+				snapshot.Status, snapshot.Error)
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if snapshot.Status != StateCompleted {
+		t.Fatalf("expected completed, got %q", snapshot.Status)
+	}
+	if snapshot.ProcessedMessages != messageCount {
+		t.Fatalf("expected %d messages, got %d",
+			messageCount, snapshot.ProcessedMessages)
+	}
+}
+
+func buildLargeTestArchive(t *testing.T, messageCount int) []byte {
+	t.Helper()
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+
+	rng := rand.New(rand.NewSource(1))
+	body := make([]byte, 2048)
+
+	for i := 0; i < messageCount; i++ {
+		if _, err := rng.Read(body); err != nil {
+			t.Fatalf("generate email body: %v", err)
+		}
+
+		content := fmt.Sprintf(
+			"From: sender-%04d@enron.com\r\nSubject: Test\r\n\r\n%s",
+			i,
+			hex.EncodeToString(body),
+		)
+
+		if err := tw.WriteHeader(&tar.Header{
+			Name:     fmt.Sprintf("maildir/sent/%d.", i),
+			Mode:     0644,
+			Size:     int64(len(content)),
+			Typeflag: tar.TypeReg,
+		}); err != nil {
+			t.Fatalf("write tar header: %v", err)
+		}
+
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatalf("write tar entry: %v", err)
+		}
+	}
+
+	if err := tw.Close(); err != nil {
+		t.Fatalf("close tar writer: %v", err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatalf("close gzip writer: %v", err)
+	}
+
+	return buf.Bytes()
 }

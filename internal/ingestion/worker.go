@@ -25,6 +25,8 @@ type emailJob struct {
 	content []byte
 }
 
+const metricsBatchSize int64 = 500
+
 func (c *archiveCloser) Close() error {
 	gzErr := c.gz.Close()
 	bodyErr := c.body.Close()
@@ -64,11 +66,9 @@ func ingestArchive(
 	jobs := make(chan emailJob, workerCount*2)
 
 	// Each worker owns its accumulator.
-	accumulators := make([]*metrics.Accumulator, workerCount)
 
 	for i := 0; i < workerCount; i++ {
 		accumulator := metrics.NewAccumulator()
-		accumulators[i] = accumulator
 
 		workerID := i
 		g.Go(func() error {
@@ -101,7 +101,7 @@ func ingestArchive(
 					// After recording a message:
 					accumulator.RecordMessage(sender)
 
-					if accumulator.Processed >= batchSize {
+					if accumulator.Processed >= metricsBatchSize {
 						collector.Merge(accumulator)
 						accumulator.Reset()
 					}
@@ -145,9 +145,7 @@ func ingestArchive(
 		}
 	})
 
-	// Wait until all workers have stopped writing before merging.
-	// Merge partial results even if ingestion was cancelled.
-	waitErr := g.Wait()
-
-	return waitErr
+	// Wait for the producer and all workers to finish.
+	// Workers flush their remaining metrics before exiting.
+	return g.Wait()
 }

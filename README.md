@@ -9,8 +9,12 @@ A lightweight, concurrent email ingestion service written in Go. The application
 - Uses parallel GZIP decompression (`https://github.com/klauspost/pgzip`) and header-only bounded reads (`4 KB`) for low memory usage and high throughput.
 - Processes emails concurrently using a configurable worker pool coordinated via `errgroup`.
 - Parses email headers using Go's standard `net/mail` package.
-- Aggregates email counts per sender in a thread-safe, mutex-protected collector.
+- Each worker maintains its own local metrics accumulator to minimize lock contention.
+- Accumulators periodically merge their results into a shared, thread-safe metrics collector.
+- Remaining metrics are flushed when workers exit, including during cancellation.
+- `/status` reports live ingestion progress, with a small batching delay.
 - Skips malformed emails gracefully without interrupting the ingestion pipeline.
+- Supports graceful shutdown and context-based cancellation.
 - Supports containerized execution using Docker and Docker Compose.
 
 ## Technology Stack
@@ -49,22 +53,24 @@ The application follows a bounded producer-consumer streaming architecture:
                   Jobs Channel
                        |
              +---------+---------+
-
              |         |         |
              v         v         v
            Worker  Worker  ... Worker
-
+             |         |         |
+             v         v         v
+          Parser    Parser    Parser
+             |         |         |
+             v         v         v
+        Local Acc. Local Acc. Local Acc.
              |         |         |
              +---------+---------+
                        |
-                       v
-                Email Parser
+                Periodic Merge
                        |
                        v
                 Metrics Collector
                        |
              +---------+---------+
-
              |                   |
              v                   v
           /status           /top-senders
@@ -75,15 +81,20 @@ The application follows a bounded producer-consumer streaming architecture:
 1. A client triggers ingestion via `POST /start` (remote URL) or `POST /start-local` (local archive).
 2. The `Ingestion Manager` validates that no job is currently running (`409 Conflict` if active), resets metrics, and launches the pipeline asynchronously.
 3. The archive stream is wrapped in `pgzip` for parallel multi-core decompression and fed into a sequential `tar.Reader`.
-4. For each regular file entry, only the first **4 KB** (sufficient to capture email headers without allocating multi-megabyte bodies) is read and dispatched to a buffered `jobs` channel.
-5. A configurable pool of workers consumes jobs concurrently, extracts and normalizes the `From` address via `net/mail`, and updates the thread-safe `Metrics Collector`.
-6. Once all entries are processed and workers drain, the manager transitions the ingestion state to `completed` (or `failed` if an unrecoverable stream/archive error occurs).
+4. For each regular file entry, only the first **4 KB** is read and dispatched to a buffered `jobs` channel.
+5. A configurable pool of workers consumes jobs concurrently, extracts and normalizes the `From` address via `net/mail`, and records successful parses in worker-local accumulators.
+6. Each worker periodically merges its accumulated metrics into the shared collector. This reduces contention on the collector's mutex while keeping status updates reasonably fresh.
+7. When a worker exits, it flushes any remaining accumulated metrics, ensuring partial results are preserved even if ingestion is cancelled.
+8. Once all entries are processed and workers have finished, the manager transitions the ingestion state to `completed` (or `failed` if an unrecoverable stream/archive error occurs).
 
 ### Concurrency & Lifecycle States
 
-- **Sequential TAR + Parallel Workers:** `archive/tar` is read by a single producer goroutine (as `tar.Reader` is not concurrency-safe), while CPU-bound header parsing runs across `WORKER_COUNT` parallel goroutines.
-- **Fault Tolerance:** Malformed messages or missing `From` headers are skipped without aborting the run.
-- **Lifecycle States:** `idle` → `running` → `completed` | `failed`.
+- **Sequential TAR + Parallel Workers:** `archive/tar` is read by a single producer goroutine because `tar.Reader` is not concurrency-safe. Email parsing runs across `WORKER_COUNT` parallel goroutines.
+- **Bounded Pipeline:** The buffered jobs channel limits the number of email contents waiting for processing, helping control memory usage.
+- **Worker-local Metrics:** Each worker updates its own accumulator without acquiring a shared lock for every email. Periodic merges update the shared collector.
+- **Fault Tolerance:** Malformed messages or missing `From` headers are skipped without aborting the ingestion pipeline.
+- **Cancellation:** Context cancellation stops ingestion and workers flush their remaining metrics before exiting.
+- **Lifecycle States:** `idle` → `running` → `completed` | `failed` | `cancelled`.
 
 ## Performance & Benchmarks
 
@@ -165,10 +176,9 @@ Starts asynchronous ingestion from `DATASET_URL`.
 curl -X POST http://localhost:8080/start
 ```
 
-- **202 Accepted:** `Ingestion started`
-- **409 Conflict:** `ingestion already running`
-
----
+- **202 Accepted:** Ingestion started.
+- **409 Conflict:** Ingestion is already running.
+- **503 Service Unavailable:** The service is shutting down.
 
 ### Start Local Ingestion
 
@@ -180,16 +190,15 @@ Starts asynchronous ingestion from `DATASET_PATH` on the local filesystem.
 curl -X POST http://localhost:8080/start-local
 ```
 
-- **202 Accepted:** `Ingestion started`
-- **409 Conflict:** `ingestion already running`
-
----
+- **202 Accepted:** Ingestion started.
+- **409 Conflict:** Ingestion is already running.
+- **503 Service Unavailable:** The service is shutting down.
 
 ### Get Ingestion Status
 
 `GET /status`
 
-Returns whether ingestion has finished, the current lifecycle state, and the total number of processed messages.
+Returns the current lifecycle state, whether ingestion has finished, and the total number of successfully processed messages.
 
 ```bash
 curl http://localhost:8080/status
@@ -204,6 +213,8 @@ Example response (in progress):
   "processed_messages": 142850
 }
 ```
+
+The processed count is updated periodically as worker-local metrics are merged into the shared collector.
 
 Example response (completed):
 
@@ -226,7 +237,15 @@ Example response (failed):
 }
 ```
 
----
+Example response (cancelled):
+
+```json
+{
+  "status": "cancelled",
+  "finished": true,
+  "processed_messages": 10530
+}
+```
 
 ### Get Top 10 Senders
 
@@ -278,7 +297,7 @@ forelisa/
 │   │   ├── manager.go           # Ingestion state machine & job orchestration
 │   │   └── worker.go            # TAR producer & errgroup worker pool
 │   └── metrics/
-│       ├── collector.go         # Thread-safe sender & message counter
+│       ├── collector.go         # Worker accumulators and shared metrics collector
 │       └── models.go            # Metrics data structures
 ├── Dockerfile
 ├── docker-compose.yml
@@ -300,4 +319,3 @@ Run unit and integration tests with the Go race detector:
 ```bash
 go test -v -race ./...
 ```
-
