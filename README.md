@@ -149,7 +149,7 @@ Configure the service using environment variables:
 | Variable | Description | Default |
 |---|---|---|
 | `SERVER_ADDRESS` | HTTP server listening address | `:8080` |
-| `DATASET_URL` | Remote URL of the Enron `.tar.gz` dataset | `https://cmu.edu` |
+| `DATASET_URL` | Remote URL of the Enron `.tar.gz` dataset | `https://www.cs.cmu.edu/~enron/enron_mail_20150507.tar.gz` |
 | `DATASET_PATH` | Local filesystem path for `/start-local` | `./data/enron_mail.tar.gz` |
 | `WORKER_COUNT` | Number of concurrent email-processing workers | `4` |
 
@@ -271,7 +271,7 @@ forelisa/
 │   ├── email/
 │   │   └── parser.go            # RFC 5322 header parser & address normalization
 │   ├── helpers/
-│   │   └── helpers.go           # Deterministic map sorting utilities
+│   │   └── sorters.go           # Deterministic map sorting utilities
 │   ├── ingestion/
 │   │   ├── downloader.go        # HTTP & local archive stream openers (pgzip)
 │   │   ├── ingestion_test.go    # Unit & concurrency lifecycle tests
