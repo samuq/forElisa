@@ -100,7 +100,7 @@ Tested locally inside Docker on a **MacBook Neo (6-core Apple Silicon, 8 GB unif
 
 Default dataset URL:
 
-`https://cmu.edu`
+`https://www.cs.cmu.edu/~enron/enron_mail_20150507.tar.gz`
 
 You can also place a local copy at `./data/enron_mail.tar.gz` (or configure `DATASET_PATH`) and trigger `POST /start-local` for offline testing.
 
@@ -220,7 +220,7 @@ Example response (failed):
 ```json
 {
   "status": "failed",
-  "finished": false,
+  "finished": true,
   "processed_messages": 10530,
   "error": "download failed: 503 Service Unavailable"
 }
