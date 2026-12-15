@@ -15,7 +15,10 @@ func (a *API) startHandler(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
-
+		if errors.Is(err, ingestion.ErrShuttingDown) {
+			http.Error(w, "Service shutting down", http.StatusServiceUnavailable)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -28,6 +31,11 @@ func (a *API) startHandlerLocalFile(w http.ResponseWriter, r *http.Request) {
 	if err := a.manager.Start(true); err != nil {
 		if errors.Is(err, ingestion.ErrAlreadyRunning) {
 			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+
+		if errors.Is(err, ingestion.ErrShuttingDown) {
+			http.Error(w, "Service shutting down", http.StatusServiceUnavailable)
 			return
 		}
 

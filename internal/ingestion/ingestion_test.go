@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -169,5 +170,94 @@ func TestManager_LifecycleAndConflict(t *testing.T) {
 	}
 	if mgr.Snapshot().ProcessedMessages != 4 {
 		t.Fatalf("expected 4 processed messages, got %d", mgr.Snapshot().ProcessedMessages)
+	}
+}
+
+func TestManager_ShutdownCancelsRunningIngestion(t *testing.T) {
+	requestStarted := make(chan struct{})
+	requestCancelled := make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(
+		w http.ResponseWriter,
+		r *http.Request,
+	) {
+		close(requestStarted)
+
+		// Keep the request open until the client cancels it.
+		<-r.Context().Done()
+		close(requestCancelled)
+	}))
+	defer srv.Close()
+
+	t.Setenv("DATASET_URL", srv.URL)
+	t.Setenv("WORKER_COUNT", "2")
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	mgr := NewManager(cfg)
+
+	if err := mgr.Start(false); err != nil {
+		t.Fatalf("start ingestion: %v", err)
+	}
+
+	// Ensure the HTTP request is actually running before shutdown.
+	select {
+	case <-requestStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ingestion did not start HTTP request")
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(
+		context.Background(),
+		2*time.Second,
+	)
+	defer cancel()
+
+	if err := mgr.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("shutdown failed: %v", err)
+	}
+
+	select {
+	case <-requestCancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("HTTP request was not cancelled")
+	}
+
+	snapshot := mgr.Snapshot()
+
+	if snapshot.Status != StateCancelled {
+		t.Fatalf(
+			"expected status %q, got %q (error: %s)",
+			StateCancelled,
+			snapshot.Status,
+			snapshot.Error,
+		)
+	}
+}
+
+func TestManager_StartAfterShutdown(t *testing.T) {
+	cfg := &config.Config{}
+	mgr := NewManager(cfg)
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		2*time.Second,
+	)
+	defer cancel()
+
+	if err := mgr.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown failed: %v", err)
+	}
+
+	err := mgr.Start(false)
+
+	if !errors.Is(err, ErrShuttingDown) {
+		t.Fatalf(
+			"expected ErrShuttingDown, got %v",
+			err,
+		)
 	}
 }

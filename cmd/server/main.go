@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	"errors"
 	api "example/forelisa/internal/api"
 	config "example/forelisa/internal/config"
 	ingestion "example/forelisa/internal/ingestion"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 )
 
@@ -15,7 +19,6 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-
 	manager := ingestion.NewManager(cfg)
 
 	api := api.NewAPI(manager)
@@ -28,10 +31,47 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	log.Printf("Server listening on %s", cfg.Address)
+	// Listen for Ctrl+C and SIGTERM.
+	ctx, stop := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+	defer stop()
 
-	if err := server.ListenAndServe(); err != nil &&
-		!errors.Is(err, http.ErrServerClosed) {
-		log.Fatalf("HTTP server failed: %v", err)
+	serverErr := make(chan error, 1)
+
+	go func() {
+		log.Printf("Server listening on %s", cfg.Address)
+		serverErr <- server.ListenAndServe()
+	}()
+
+	select {
+	case err := <-serverErr:
+		if !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("HTTP server error: %v", err)
+		}
+
+	case <-ctx.Done():
+		log.Println("Shutdown signal received")
 	}
+
+	// Stop accepting HTTP requests and allow active handlers to finish.
+	shutdownCtx, cancel := context.WithTimeout(
+		context.Background(),
+		10*time.Second,
+	)
+	defer cancel()
+
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Printf("HTTP server shutdown error: %v", err)
+		_ = server.Close()
+	}
+
+	// Cancel ingestion and wait for workers.
+	if err := manager.Shutdown(shutdownCtx); err != nil {
+		log.Printf("Ingestion shutdown error: %v", err)
+	}
+
+	log.Println("Application stopped")
 }
