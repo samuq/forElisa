@@ -2,15 +2,18 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"example/forelisa/internal/helpers"
 	"example/forelisa/internal/ingestion"
 	"log"
 	"net/http"
 )
 
+var ErrAlreadyRunning = errors.New("ingestion already running")
+
 func (a *API) startHandler(w http.ResponseWriter, r *http.Request) {
 	if err := a.manager.Start(false); err != nil {
-		if err.Error() == "ingestion already running" {
+		if errors.Is(err, ErrAlreadyRunning) {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
@@ -25,7 +28,7 @@ func (a *API) startHandler(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) startHandlerLocalFile(w http.ResponseWriter, r *http.Request) {
 	if err := a.manager.Start(true); err != nil {
-		if err.Error() == "ingestion already running" {
+		if errors.Is(err, ErrAlreadyRunning) {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}

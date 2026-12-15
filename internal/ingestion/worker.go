@@ -38,7 +38,7 @@ func ingestArchive(
 	urlOrPath string,
 	collector *metrics.Collector,
 	isLocal bool,
-) error {
+) (returnErr error) {
 	var tr *tar.Reader
 	var closer io.Closer
 	var err error
@@ -51,7 +51,14 @@ func ingestArchive(
 	if err != nil {
 		return err
 	}
-	defer closer.Close()
+	defer func() {
+		if err := closer.Close(); err != nil {
+			returnErr = errors.Join(
+				returnErr,
+				fmt.Errorf("failed to close archive: %w", err),
+			)
+		}
+	}()
 	g, ctx := errgroup.WithContext(ctx)
 
 	jobs := make(chan emailJob, workerCount*2)

@@ -6,7 +6,7 @@ A lightweight, concurrent email ingestion service written in Go. The application
 
 - Streams and decompresses the Enron `.tar.gz` dataset on the fly without extracting ~500k files to disk.
 - Supports both remote HTTP streaming (`POST /start`) and local archive ingestion (`POST /start-local`).
-- Uses parallel GZIP decompression (`https://github.com`) and header-only bounded reads (`4 KB`) for low memory usage and high throughput.
+- Uses parallel GZIP decompression (`https://github.com/klauspost/pgzip`) and header-only bounded reads (`4 KB`) for low memory usage and high throughput.
 - Processes emails concurrently using a configurable worker pool coordinated via `errgroup`.
 - Parses email headers using Go's standard `net/mail` package.
 - Aggregates email counts per sender in a thread-safe, mutex-protected collector.
@@ -17,9 +17,9 @@ A lightweight, concurrent email ingestion service written in Go. The application
 
 | Technology | Purpose |
 |---|---|
-| Go 1.22+ | Application implementation |
+| Go 1.27+ | Application implementation |
 | `net/http` | HTTP API & routing (`ServeMux` method patterns) |
-| `https://github.com` | Parallel multi-core GZIP decompression |
+| `https://github.com/klauspost/pgzip` | Parallel multi-core GZIP decompression |
 | `archive/tar` | Sequential TAR archive streaming |
 | `net/mail` | RFC 5322 email header parsing |
 | `golang.org/x/sync/errgroup` | Coordinated worker pool lifecycle & cancellation |
