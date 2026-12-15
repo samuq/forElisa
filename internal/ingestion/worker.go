@@ -100,7 +100,7 @@ func ingestArchive(
 
 					accumulator.RecordMessage(sender)
 
-					if accumulator.Processed >= metricsBatchSize {
+					if accumulator.Processed+accumulator.Failed >= metricsBatchSize {
 						collector.Merge(accumulator)
 						accumulator.Reset()
 					}

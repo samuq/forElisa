@@ -203,6 +203,22 @@ func TestStatusReportsLiveProgress(t *testing.T) {
 			t.Errorf("write initial archive entries: %v", err)
 			return
 		}
+		malformed := "Not a valid RFC 5322 email header"
+
+		if err := tw.WriteHeader(&tar.Header{
+			Name:     "malformed-email",
+			Mode:     0644,
+			Size:     int64(len(malformed)),
+			Typeflag: tar.TypeReg,
+		}); err != nil {
+			t.Errorf("write malformed email header: %v", err)
+			return
+		}
+
+		if _, err := tw.Write([]byte(malformed)); err != nil {
+			t.Errorf("write malformed email: %v", err)
+			return
+		}
 
 		if err := gz.Flush(); err != nil {
 			t.Errorf("flush gzip stream: %v", err)
@@ -269,6 +285,7 @@ func TestStatusReportsLiveProgress(t *testing.T) {
 		Status            string `json:"status"`
 		ProcessedMessages int64  `json:"processed_messages"`
 		Finished          bool   `json:"finished"`
+		FailedMessages    int64  `json:"failed_messages"`
 	}
 
 	for time.Now().Before(deadline) {
@@ -345,5 +362,9 @@ func TestStatusReportsLiveProgress(t *testing.T) {
 	if statusBody.ProcessedMessages != messageCount {
 		t.Fatalf("expected %d messages, got %d",
 			messageCount, statusBody.ProcessedMessages)
+	}
+	if statusBody.FailedMessages != 1 {
+		t.Fatalf("expected 1 failed message, got %d",
+			statusBody.FailedMessages)
 	}
 }

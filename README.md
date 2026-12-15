@@ -16,6 +16,7 @@ A lightweight, concurrent email ingestion service written in Go. The application
 - Skips malformed emails gracefully without interrupting the ingestion pipeline.
 - Supports graceful shutdown and context-based cancellation.
 - Supports containerized execution using Docker and Docker Compose.
+- Tracks successfully processed and failed messages separately.
 
 ## Technology Stack
 
@@ -198,7 +199,9 @@ curl -X POST http://localhost:8080/start-local
 
 `GET /status`
 
-Returns the current lifecycle state, whether ingestion has finished, and the total number of successfully processed messages.
+Returns the current lifecycle state, whether ingestion has finished,
+the number of successfully processed messages, and the number of
+messages that failed parsing.
 
 ```bash
 curl http://localhost:8080/status
@@ -222,7 +225,8 @@ Example response (completed):
 {
   "status": "completed",
   "finished": true,
-  "processed_messages": 517401
+  "processed_messages": 517401,
+  "failed_messages": 30
 }
 ```
 
@@ -246,6 +250,12 @@ Example response (cancelled):
   "processed_messages": 10530
 }
 ```
+
+`processed_messages` counts messages whose sender address was successfully
+parsed. `failed_messages` counts messages that could not be parsed.
+Failed messages do not interrupt ingestion. Archive and download errors
+are reported through the ingestion lifecycle state and `error` field,
+not through `failed_messages`.
 
 ### Get Top 10 Senders
 
@@ -299,6 +309,8 @@ forelisa/
 │   └── metrics/
 │       ├── collector.go         # Worker accumulators and shared metrics collector
 │       └── models.go            # Metrics data structures
+│   ├── testutil/
+│   │   └── archive.go           # Shared synthetic TAR archive test helper
 ├── Dockerfile
 ├── docker-compose.yml
 ├── go.mod

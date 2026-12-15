@@ -99,6 +99,9 @@ func TestIngestArchive_HTTPAndLocal(t *testing.T) {
 	if m.ProcessedMessages != 4 {
 		t.Fatalf("expected 4 valid messages, got %d", m.ProcessedMessages)
 	}
+	if m.FailedMessages != 2 {
+		t.Fatalf("expected 2 failed messages, got %d", m.FailedMessages)
+	}
 	if m.SenderCounts["alice@enron.com"] != 2 {
 		t.Errorf("expected alice@enron.com count=2, got %d", m.SenderCounts["alice@enron.com"])
 	}
@@ -118,9 +121,18 @@ func TestIngestArchive_HTTPAndLocal(t *testing.T) {
 		t.Fatalf("ingestArchive (Local) failed: %v", err)
 	}
 
-	if localCollector.GetProcessed() != 4 {
-		t.Fatalf("expected 4 valid local messages, got %d", localCollector.GetProcessed())
+	localMetrics := localCollector.GetMetrics()
+
+	if localMetrics.ProcessedMessages != 4 {
+		t.Fatalf("expected 4 valid local messages, got %d",
+			localMetrics.ProcessedMessages)
 	}
+
+	if localMetrics.FailedMessages != 2 {
+		t.Fatalf("expected 2 failed local messages, got %d",
+			localMetrics.FailedMessages)
+	}
+
 }
 
 func TestManager_LifecycleAndConflict(t *testing.T) {
