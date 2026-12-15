@@ -5,9 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"encoding/hex"
 	"errors"
-	"fmt"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +16,7 @@ import (
 
 	"example/forelisa/internal/config"
 	"example/forelisa/internal/metrics"
+	"example/forelisa/internal/testutil"
 )
 
 // buildTestArchive creates a valid .tar.gz payload in memory with sample emails,
@@ -129,19 +128,20 @@ func TestManager_LifecycleAndConflict(t *testing.T) {
 
 	// Slow server so we can assert StateRunning and 409 Conflict behavior
 	release := make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(archiveBytes)
+	}))
 	defer func() {
 		select {
 		case <-release:
 		default:
 			close(release)
 		}
+		srv.Close()
 	}()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-release
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(archiveBytes)
-	}))
-	defer srv.Close()
 
 	t.Setenv("DATASET_URL", srv.URL)
 	t.Setenv("WORKER_COUNT", "2")
@@ -280,21 +280,13 @@ func TestManager_ReportsLiveProgressWhileRunning(t *testing.T) {
 	prefixSent := make(chan struct{})
 	release := make(chan struct{})
 
-	defer func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	}()
-
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gz := gzip.NewWriter(w)
 		tw := tar.NewWriter(gz)
 
 		rng := rand.New(rand.NewSource(1))
 
-		if err := writeTestArchiveEntries(tw, rng, 0, entriesBeforePause); err != nil {
+		if err := testutil.WriteArchiveEntries(tw, rng, 0, entriesBeforePause); err != nil {
 			t.Errorf("write initial archive entries: %v", err)
 			return
 		}
@@ -311,7 +303,7 @@ func TestManager_ReportsLiveProgressWhileRunning(t *testing.T) {
 		close(prefixSent)
 		<-release
 
-		if err := writeTestArchiveEntries(
+		if err := testutil.WriteArchiveEntries(
 			tw, rng, entriesBeforePause, messageCount,
 		); err != nil {
 			t.Errorf("write remaining archive entries: %v", err)
@@ -326,7 +318,14 @@ func TestManager_ReportsLiveProgressWhileRunning(t *testing.T) {
 			t.Errorf("close gzip writer: %v", err)
 		}
 	}))
-	defer srv.Close()
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		srv.Close()
+	}()
 
 	t.Setenv("DATASET_URL", srv.URL)
 	t.Setenv("WORKER_COUNT", "1")
@@ -403,53 +402,15 @@ func TestManager_ReportsLiveProgressWhileRunning(t *testing.T) {
 	}
 }
 
-func writeTestArchiveEntries(
-	tw *tar.Writer,
-	rng *rand.Rand,
-	start, end int,
-) error {
-	body := make([]byte, 2048)
-
-	for i := start; i < end; i++ {
-		if _, err := rng.Read(body); err != nil {
-			return err
-		}
-
-		content := fmt.Sprintf(
-			"From: sender-%04d@enron.com\r\nSubject: Test\r\n\r\n%s",
-			i,
-			hex.EncodeToString(body),
-		)
-
-		if err := tw.WriteHeader(&tar.Header{
-			Name:     fmt.Sprintf("maildir/sent/%d.", i),
-			Mode:     0644,
-			Size:     int64(len(content)),
-			Typeflag: tar.TypeReg,
-		}); err != nil {
-			return err
-		}
-
-		if _, err := tw.Write([]byte(content)); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
 func TestIngestArchive_FlushesPartialAccumulator(t *testing.T) {
 	const messageCount = 499
-
-	archiveBytes := buildTestArchive(t)
-	_ = archiveBytes
 
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
 
 	rng := rand.New(rand.NewSource(42))
-	if err := writeTestArchiveEntries(tw, rng, 0, messageCount); err != nil {
+	if err := testutil.WriteArchiveEntries(tw, rng, 0, messageCount); err != nil {
 		t.Fatalf("write archive entries: %v", err)
 	}
 

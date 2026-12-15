@@ -4,9 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +14,7 @@ import (
 	"example/forelisa/internal/config"
 	"example/forelisa/internal/helpers"
 	"example/forelisa/internal/ingestion"
+	"example/forelisa/internal/testutil"
 )
 
 func createMiniArchive(t *testing.T) []byte {
@@ -194,21 +193,13 @@ func TestStatusReportsLiveProgress(t *testing.T) {
 	prefixSent := make(chan struct{})
 	release := make(chan struct{})
 
-	defer func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	}()
-
 	datasetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gz := gzip.NewWriter(w)
 		tw := tar.NewWriter(gz)
 
 		rng := rand.New(rand.NewSource(1))
 
-		if err := writeAPIArchiveEntries(tw, rng, 0, entriesBeforePause); err != nil {
+		if err := testutil.WriteArchiveEntries(tw, rng, 0, entriesBeforePause); err != nil {
 			t.Errorf("write initial archive entries: %v", err)
 			return
 		}
@@ -225,7 +216,7 @@ func TestStatusReportsLiveProgress(t *testing.T) {
 		close(prefixSent)
 		<-release
 
-		if err := writeAPIArchiveEntries(
+		if err := testutil.WriteArchiveEntries(
 			tw, rng, entriesBeforePause, messageCount,
 		); err != nil {
 			t.Errorf("write remaining archive entries: %v", err)
@@ -240,7 +231,14 @@ func TestStatusReportsLiveProgress(t *testing.T) {
 			t.Errorf("close gzip writer: %v", err)
 		}
 	}))
-	defer datasetSrv.Close()
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		datasetSrv.Close()
+	}()
 
 	t.Setenv("DATASET_URL", datasetSrv.URL)
 	t.Setenv("WORKER_COUNT", "1")
@@ -320,7 +318,9 @@ func TestStatusReportsLiveProgress(t *testing.T) {
 			rec,
 			httptest.NewRequest(http.MethodGet, "/status", nil),
 		)
-
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /status expected 200, got %d", rec.Code)
+		}
 		if err := json.NewDecoder(rec.Body).Decode(&statusBody); err != nil {
 			t.Fatalf("decode final status: %v", err)
 		}
@@ -346,39 +346,4 @@ func TestStatusReportsLiveProgress(t *testing.T) {
 		t.Fatalf("expected %d messages, got %d",
 			messageCount, statusBody.ProcessedMessages)
 	}
-}
-
-func writeAPIArchiveEntries(
-	tw *tar.Writer,
-	rng *rand.Rand,
-	start, end int,
-) error {
-	body := make([]byte, 2048)
-
-	for i := start; i < end; i++ {
-		if _, err := rng.Read(body); err != nil {
-			return err
-		}
-
-		content := fmt.Sprintf(
-			"From: sender-%04d@enron.com\r\nSubject: Test\r\n\r\n%s",
-			i,
-			hex.EncodeToString(body),
-		)
-
-		if err := tw.WriteHeader(&tar.Header{
-			Name:     fmt.Sprintf("maildir/sent/%d.", i),
-			Mode:     0644,
-			Size:     int64(len(content)),
-			Typeflag: tar.TypeReg,
-		}); err != nil {
-			return err
-		}
-
-		if _, err := tw.Write([]byte(content)); err != nil {
-			return err
-		}
-	}
-
-	return nil
 }
