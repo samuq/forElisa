@@ -34,6 +34,7 @@ type Status struct {
 type Snapshot struct {
 	Status            IngestionState
 	ProcessedMessages int64
+	FailedMessages    int64
 	Error             string
 	Finished          bool
 }
@@ -75,6 +76,7 @@ func (m *Manager) Snapshot() Snapshot {
 	return Snapshot{
 		Status:            m.status.Status,
 		ProcessedMessages: metrics.ProcessedMessages,
+		FailedMessages:    metrics.FailedMessages,
 		Error:             m.status.Error,
 		Finished: m.status.Status == StateCompleted ||
 			m.status.Status == StateFailed ||

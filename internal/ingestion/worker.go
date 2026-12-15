@@ -92,7 +92,9 @@ func ingestArchive(
 					sender, err := parser.ParseSender(
 						bytes.NewReader(job.content),
 					)
+
 					if err != nil {
+						accumulator.RecordFailed()
 						continue
 					}
 

@@ -6,6 +6,7 @@ import "sync"
 // It is intentionally not concurrency-safe: each worker owns its instance.
 type Accumulator struct {
 	Processed int64
+	Failed    int64
 	Senders   map[string]int64
 }
 
@@ -20,14 +21,19 @@ func (a *Accumulator) RecordMessage(sender string) {
 	a.Senders[sender]++
 }
 
+func (a *Accumulator) RecordFailed() {
+	a.Failed++
+}
 func (a *Accumulator) Reset() {
 	a.Processed = 0
+	a.Failed = 0
 	clear(a.Senders)
 }
 
 type Collector struct {
 	mu        sync.RWMutex
 	Processed int64
+	Failed    int64
 	Senders   map[string]int64
 }
 
@@ -48,6 +54,7 @@ func (c *Collector) Merge(a *Accumulator) {
 	defer c.mu.Unlock()
 
 	c.Processed += a.Processed
+	c.Failed += a.Failed
 	for sender, count := range a.Senders {
 		c.Senders[sender] += count
 	}
@@ -59,6 +66,11 @@ func (c *Collector) GetProcessed() int64 {
 	return c.Processed
 }
 
+func (c *Collector) GetFailed() int64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Failed
+}
 func (c *Collector) GetMetrics() Metrics {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -71,6 +83,7 @@ func (c *Collector) GetMetrics() Metrics {
 	return Metrics{
 		ProcessedMessages: c.Processed,
 		SenderCounts:      senderCountsCopy,
+		FailedMessages:    c.Failed,
 	}
 }
 
@@ -79,5 +92,6 @@ func (c *Collector) Reset() {
 	defer c.mu.Unlock()
 
 	c.Processed = 0
+	c.Failed = 0
 	c.Senders = make(map[string]int64)
 }

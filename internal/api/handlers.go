@@ -53,11 +53,13 @@ func (a *API) statusHandler(w http.ResponseWriter, r *http.Request) {
 	response := struct {
 		Status            ingestion.IngestionState `json:"status"`
 		ProcessedMessages int64                    `json:"processed_messages"`
+		FailedMessages    int64                    `json:"failed_messages"`
 		Error             string                   `json:"error,omitempty"`
 		Finished          bool                     `json:"finished"`
 	}{
 		Status:            status.Status,
 		ProcessedMessages: status.ProcessedMessages,
+		FailedMessages:    status.FailedMessages,
 		Error:             status.Error,
 		Finished:          status.Finished,
 	}
